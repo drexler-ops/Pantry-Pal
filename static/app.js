@@ -8,6 +8,9 @@ let _rcChanges = {};    // { recipeId: { lineIdx: {result, to_unit} } } — unsa
 let _currentRecipeHistId = null;  // history entry ID for the most recently converted recipe
 let _currentRecipeData   = null;  // live snapshot of that history entry's data object
 let _activeLabel = "__all__";     // currently active label filter in My Recipes
+let _pantrySearchTimer = null;
+let _pantryPending = null;        // holds form state while clarify/merge prompt is open
+let _importConflicts = [];        // unresolved conflicts from bulk import
 
 // ─── UTILITIES ────────────────────────────────────────────────────────────────
 
@@ -510,6 +513,93 @@ function bindUnitDropdowns(container, context) {
   });
 }
 
+function bindAmountInputs(container, context) {
+  container.querySelectorAll(".orig-amt-input").forEach(input => {
+    input.addEventListener("blur", () => handleAmountChange(input, context));
+    input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); input.blur(); } });
+  });
+}
+
+async function handleAmountChange(input, context) {
+  const newAmount  = parseFloat(input.value);
+  const ingredient = input.dataset.ingredient;
+  const fromUnit   = input.dataset.fromUnit;
+  const lineIdx    = parseInt(input.dataset.lineIdx);
+
+  if (isNaN(newAmount) || newAmount <= 0) {
+    toast("Amount must be a positive number.", "error");
+    const stored = _recipeItems[context.recipeId]?.data?.results?.[lineIdx];
+    const change = _rcChanges[context.recipeId]?.[lineIdx];
+    input.value = change?.amount ?? stored?.amount ?? "";
+    return;
+  }
+
+  // No-op if value hasn't changed from what's stored
+  const storedAmount = _rcChanges[context.recipeId]?.[lineIdx]?.amount
+    ?? _recipeItems[context.recipeId]?.data?.results?.[lineIdx]?.amount;
+  if (storedAmount !== undefined && newAmount === storedAmount) return;
+
+  // Count-only: no API call, just update the display cell
+  if (input.dataset.count === "true") {
+    const row         = input.closest("tr");
+    const displayCell = row?.querySelector("[data-count-display]");
+    const ingredient  = input.dataset.ingredient;
+    if (displayCell) displayCell.textContent = `${fmt(newAmount)} \u00d7 ${cap(ingredient)}`;
+    if (context?.type === "saved") {
+      if (!_rcChanges[context.recipeId]) _rcChanges[context.recipeId] = {};
+      _rcChanges[context.recipeId][lineIdx] = {
+        ...(_rcChanges[context.recipeId][lineIdx] || {}),
+        amount: newAmount,
+      };
+      const saveBar = document.querySelector(`.rc-item[data-id="${context.recipeId}"] .rc-save-bar`);
+      if (saveBar) saveBar.classList.remove("hidden");
+    }
+    return;
+  }
+
+  const row    = input.closest("tr");
+  const sel    = row?.querySelector(".inline-unit-sel");
+  const toUnit = sel?.value
+    ?? _rcChanges[context.recipeId]?.[lineIdx]?.to_unit
+    ?? _recipeItems[context.recipeId]?.data?.results?.[lineIdx]?.to_unit;
+  const valSpan  = row?.querySelector(".conv-val");
+  const prevText = valSpan?.textContent;
+  if (valSpan) valSpan.textContent = "…";
+
+  try {
+    const res  = await fetch("/api/convert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ingredient, amount: newAmount, from_unit: fromUnit, to_unit: toUnit, skip_history: true }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      if (valSpan) valSpan.textContent = fmt(data.result);
+      if (sel) sel.dataset.amount = newAmount; // keep unit dropdown in sync
+      if (context?.type === "saved") {
+        if (!_rcChanges[context.recipeId]) _rcChanges[context.recipeId] = {};
+        _rcChanges[context.recipeId][lineIdx] = {
+          ...(_rcChanges[context.recipeId][lineIdx] || {}),
+          amount: newAmount,
+          result: data.result,
+          to_unit: toUnit,
+        };
+        const saveBar = document.querySelector(`.rc-item[data-id="${context.recipeId}"] .rc-save-bar`);
+        if (saveBar) saveBar.classList.remove("hidden");
+      }
+    } else {
+      if (valSpan) valSpan.textContent = prevText;
+      input.value = _rcChanges[context.recipeId]?.[lineIdx]?.amount
+        ?? _recipeItems[context.recipeId]?.data?.results?.[lineIdx]?.amount
+        ?? input.value;
+      toast(`Cannot convert: ${data.error}`, "error");
+    }
+  } catch {
+    if (valSpan) valSpan.textContent = prevText;
+    toast("Network error.", "error");
+  }
+}
+
 // ─── HISTORY HELPERS ──────────────────────────────────────────────────────────
 
 function histItemTitle(type, data) {
@@ -565,12 +655,39 @@ function renderDetailContent(type, data, options = {}) {
       return `<tr class="detail-row-skip"><td colspan="3">${esc(r.original)}</td></tr>`;
     }
     if (r.count_only) {
+      if (options.editable) {
+        return `<tr data-line-idx="${idx}">
+          <td>${esc(cap(r.ingredient))}</td>
+          <td class="orig-amt-cell">
+            <input class="orig-amt-input" type="number" min="1" step="1"
+                   value="${r.amount}"
+                   data-ingredient="${esc(r.ingredient)}"
+                   data-from-unit="count"
+                   data-line-idx="${idx}"
+                   data-count="true"
+                   aria-label="Amount for ${esc(r.ingredient)}" />
+            <span class="orig-unit-lbl">count</span>
+          </td>
+          <td class="detail-count" data-count-display="${idx}">${fmt(r.amount)} \u00d7 ${esc(cap(r.ingredient))}</td>
+        </tr>`;
+      }
       return `<tr>
         <td>${esc(cap(r.ingredient))}</td>
         <td>${fmt(r.amount)}</td>
-        <td class="detail-count">${fmt(r.amount)} × ${esc(cap(r.ingredient))}</td>
+        <td class="detail-count">${fmt(r.amount)} \u00d7 ${esc(cap(r.ingredient))}</td>
       </tr>`;
     }
+    const origCell = options.editable
+      ? `<td class="orig-amt-cell">
+          <input class="orig-amt-input" type="number" min="0.001" step="any"
+                 value="${r.amount}"
+                 data-ingredient="${esc(r.ingredient)}"
+                 data-from-unit="${esc(r.from_unit)}"
+                 data-line-idx="${idx}"
+                 aria-label="Amount for ${esc(r.ingredient)}" />
+          <span class="orig-unit-lbl">${esc(r.from_unit)}</span>
+        </td>`
+      : `<td>${fmt(r.amount)} ${esc(r.from_unit)}</td>`;
     let convCell;
     if (options.editable && r.result !== null) {
       convCell = `<div class="conv-cell">
@@ -584,7 +701,7 @@ function renderDetailContent(type, data, options = {}) {
     }
     return `<tr data-line-idx="${idx}">
       <td>${esc(cap(r.ingredient))}</td>
-      <td>${fmt(r.amount)} ${esc(r.from_unit)}</td>
+      ${origCell}
       <td>${convCell}</td>
     </tr>`;
   }).join("");
@@ -754,7 +871,10 @@ async function loadRecipes() {
   try {
     const res  = await fetch("/api/recipes");
     const data = await res.json();
-    if (data.success) renderRecipesList(data.recipes);
+    if (data.success) {
+      renderRecipesList(data.recipes);
+      checkStockedStatus();
+    }
   } catch {
     toast("Could not load recipes.", "error");
   }
@@ -790,7 +910,8 @@ function renderRecipesList(recipes) {
         <span class="rc-icon">${icon}</span>
         <div class="rc-body">
           <div class="rc-title">
-            <span class="rc-name">${esc(recipe.name)}</span><span class="badge-type">${typeBadge}</span>
+            <span class="rc-name">${esc(recipe.name)}</span>${recipe.type === "single" ? `<span class="badge-type">Single</span>` : ""}
+            <span class="badge-stocked hidden" data-stocked-id="${recipe.id}">Stocked</span>
             <span class="rc-label-chips">${(recipe.labels || []).map(l =>
               `<span class="rc-label-chip">${esc(l)}<button class="btn-remove-label" data-label="${esc(l)}" title="Remove label">\u00d7</button></span>`
             ).join("")}</span>
@@ -880,6 +1001,7 @@ function renderRecipesList(recipes) {
   list.querySelectorAll(".rc-item").forEach(item => {
     const id = parseInt(item.dataset.id);
     bindUnitDropdowns(item, { type: "saved", recipeId: id });
+    bindAmountInputs(item, { type: "saved", recipeId: id });
   });
 
   // Save changes (update stored conversion data)
@@ -944,6 +1066,7 @@ async function saveRecipeChanges(recipeId, item) {
     if (updatedData.results && updatedData.results[idx]) {
       updatedData.results[idx].result  = change.result;
       updatedData.results[idx].to_unit = change.to_unit;
+      if (change.amount !== undefined) updatedData.results[idx].amount = change.amount;
     }
   }
 
@@ -979,6 +1102,7 @@ function discardRecipeChanges(recipeId, item) {
   content.innerHTML = renderDetailContent(recipe.type, recipe.data,
     { editable: true, recipeId });
   bindUnitDropdowns(content, { type: "saved", recipeId });
+  bindAmountInputs(content, { type: "saved", recipeId });
   toast("Changes discarded.", "info");
 }
 
@@ -1150,6 +1274,487 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+// ─── STOCKED STATUS ───────────────────────────────────────────────────────────
+
+async function checkStockedStatus() {
+  try {
+    const res  = await fetch("/api/recipes/stocked-status");
+    const data = await res.json();
+    if (!data.success) return;
+    document.querySelectorAll("[data-stocked-id]").forEach(badge => {
+      const isStocked = data.stocked[badge.dataset.stockedId] === true;
+      badge.classList.toggle("hidden", !isStocked);
+    });
+  } catch { /* non-critical */ }
+}
+
+// ─── MY PANTRY TAB ────────────────────────────────────────────────────────────
+
+async function _convertForMerge(name, amount, fromUnit, toUnit) {
+  try {
+    const res  = await fetch("/api/convert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ingredient: name, amount, from_unit: fromUnit, to_unit: toUnit, skip_history: true }),
+    });
+    const data = await res.json();
+    if (data.result !== undefined) return data.result;
+    toast(`Could not convert ${fromUnit} → ${toUnit}: ${data.error || "unknown error"}`, "error");
+    return null;
+  } catch {
+    toast(`Conversion failed (${fromUnit} → ${toUnit}).`, "error");
+    return null;
+  }
+}
+
+function initPantryTab() {
+  // Toggle add form
+  document.getElementById("pantry-add-btn").addEventListener("click", () => {
+    document.getElementById("pantry-add-form").classList.toggle("hidden");
+    document.getElementById("pantry-import-area").classList.add("hidden");
+    document.getElementById("pantry-clarify").classList.add("hidden");
+  });
+
+  // Toggle import area
+  document.getElementById("pantry-import-btn").addEventListener("click", () => {
+    document.getElementById("pantry-import-area").classList.toggle("hidden");
+    document.getElementById("pantry-add-form").classList.add("hidden");
+    document.getElementById("pantry-clarify").classList.add("hidden");
+  });
+  document.getElementById("pantry-cancel-btn").addEventListener("click", () => {
+    _clearPantryForm();
+    document.getElementById("pantry-add-form").classList.add("hidden");
+    document.getElementById("pantry-clarify").classList.add("hidden");
+    _pantryPending = null;
+  });
+
+  document.getElementById("pantry-save-btn").addEventListener("click", handleAddPantryItem);
+
+  // Clarify prompt actions
+  document.getElementById("pantry-clarify-new").addEventListener("click", () => {
+    if (!_pantryPending) return;
+    _pantryPending.force = true;
+    _submitPantryItem(_pantryPending);
+  });
+  document.getElementById("pantry-clarify-cancel").addEventListener("click", () => {
+    document.getElementById("pantry-clarify").classList.add("hidden");
+    _pantryPending = null;
+  });
+
+  // Search
+  const searchEl = document.getElementById("pantry-search");
+  searchEl.addEventListener("input", () => {
+    clearTimeout(_pantrySearchTimer);
+    _pantrySearchTimer = setTimeout(() => loadPantry(searchEl.value), 250);
+  });
+
+  // Import conflict batch actions
+  document.getElementById("pantry-merge-all-btn").addEventListener("click", () => _resolveAllConflicts("merge"));
+  document.getElementById("pantry-skip-all-btn").addEventListener("click",  () => _resolveAllConflicts("skip"));
+
+  initPantryUpload();
+  loadPantry();
+}
+
+function _clearPantryForm() {
+  ["pantry-name","pantry-brand","pantry-amount","pantry-notes"].forEach(id => {
+    document.getElementById(id).value = "";
+  });
+  document.getElementById("pantry-unit").value = "cup";
+}
+
+async function handleAddPantryItem() {
+  const name   = document.getElementById("pantry-name").value.trim();
+  const brand  = document.getElementById("pantry-brand").value.trim();
+  const amount = document.getElementById("pantry-amount").value.trim();
+  const unit   = document.getElementById("pantry-unit").value;
+  const notes  = document.getElementById("pantry-notes").value.trim();
+
+  if (!name)   { toast("Enter an ingredient name.", "error"); return; }
+  if (!amount) { toast("Enter an amount.", "error"); return; }
+
+  _pantryPending = { name, brand, amount: parseFloat(amount), unit, notes, force: false };
+  await _submitPantryItem(_pantryPending);
+}
+
+async function _submitPantryItem(payload) {
+  try {
+    const res  = await fetch("/api/pantry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+
+    if (data.duplicate) {
+      // Exact duplicate — merge prompt
+      const ex = data.existing;
+      const sameUnit = ex.unit === payload.unit;
+      const mergeLabel = sameUnit
+        ? `Merge → ${(ex.amount + payload.amount).toFixed(3).replace(/\.?0+$/, "")} ${ex.unit}`
+        : `Convert & Merge (${payload.unit} → ${ex.unit})`;
+      _showClarify(
+        `<strong>${esc(payload.brand ? payload.brand + " " + payload.name : payload.name)}</strong> is already in your pantry ` +
+        `(${ex.amount} ${ex.unit}). Add ${payload.amount} ${payload.unit} more?`,
+        [{id: ex.id, brand: payload.brand, amount: ex.amount, unit: ex.unit, label: mergeLabel, sameUnit}],
+        true
+      );
+      return;
+    }
+
+    if (data.clarify) {
+      // No-brand add with existing named entries
+      _showClarify(
+        `Found <strong>${esc(payload.name)}</strong> already in your pantry. Merge with one of these, or add as a new separate entry?`,
+        data.matches.map(m => ({
+          id: m.id, brand: m.brand, amount: m.amount, unit: m.unit,
+          label: `${m.brand || "(no brand)"} — ${m.amount} ${m.unit}`,
+          sameUnit: m.unit === payload.unit,
+        })),
+        false
+      );
+      return;
+    }
+
+    if (data.success) {
+      toast("Added to pantry.", "success");
+      _clearPantryForm();
+      document.getElementById("pantry-add-form").classList.add("hidden");
+      document.getElementById("pantry-clarify").classList.add("hidden");
+      _pantryPending = null;
+      loadPantry(document.getElementById("pantry-search").value);
+    } else {
+      toast(data.error || "Could not add item.", "error");
+    }
+  } catch {
+    toast("Could not add item.", "error");
+  }
+}
+
+function _showClarify(msg, options, isMergePrompt) {
+  document.getElementById("pantry-clarify-msg").innerHTML = msg;
+  const wrap = document.getElementById("pantry-clarify-options");
+  wrap.innerHTML = options.map((opt, i) =>
+    `<button class="btn-secondary btn-sm pantry-clarify-opt" data-idx="${i}"
+       style="margin:.25rem .25rem 0 0">${esc(opt.label)}</button>`
+  ).join("");
+  wrap.querySelectorAll(".pantry-clarify-opt").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const opt = options[parseInt(btn.dataset.idx)];
+      _mergePantryItem(opt.id, _pantryPending.amount, _pantryPending.unit, opt.unit);
+    });
+  });
+  document.getElementById("pantry-clarify-new").classList.toggle("hidden", isMergePrompt);
+  document.getElementById("pantry-clarify").classList.remove("hidden");
+}
+
+async function _mergePantryItem(existingId, incomingAmount, incomingUnit, existingUnit) {
+  try {
+    let addAmount = incomingAmount;
+    if (incomingUnit !== existingUnit) {
+      addAmount = await _convertForMerge(
+        _pantryPending ? _pantryPending.name : "",
+        incomingAmount, incomingUnit, existingUnit
+      );
+      if (addAmount === null) return; // conversion failed, toast already shown
+    }
+    const listRes  = await fetch("/api/pantry");
+    const listData = await listRes.json();
+    const row = listData.items.find(i => i.id === existingId);
+    const newAmt = (row ? row.amount : 0) + addAmount;
+    const body = { amount: newAmt };
+    const res = await fetch(`/api/pantry/${existingId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (data.success) {
+      toast("Amounts merged.", "success");
+      document.getElementById("pantry-clarify").classList.add("hidden");
+      _clearPantryForm();
+      document.getElementById("pantry-add-form").classList.add("hidden");
+      _pantryPending = null;
+      loadPantry(document.getElementById("pantry-search").value);
+    } else {
+      toast(data.error || "Merge failed.", "error");
+    }
+  } catch {
+    toast("Merge failed.", "error");
+  }
+}
+
+async function loadPantry(search = "") {
+  try {
+    const url  = `/api/pantry${search ? "?search=" + encodeURIComponent(search) : ""}`;
+    const res  = await fetch(url);
+    const data = await res.json();
+    if (data.success) renderPantryList(data.items);
+  } catch {
+    toast("Could not load pantry.", "error");
+  }
+}
+
+function renderPantryList(items) {
+  const tbody   = document.querySelector("#pantry-table tbody");
+  const emptyEl = document.getElementById("pantry-empty");
+  const table   = document.getElementById("pantry-table");
+
+  if (!items.length) {
+    tbody.innerHTML = "";
+    emptyEl.classList.remove("hidden");
+    table.classList.add("hidden");
+    return;
+  }
+  emptyEl.classList.add("hidden");
+  table.classList.remove("hidden");
+
+  tbody.innerHTML = items.map(item => {
+    const updated = item.updated_at ? item.updated_at.split("T")[0] : "";
+    return `<tr data-pid="${item.id}">
+      <td>${esc(cap(item.name))}</td>
+      <td class="pantry-brand-cell">${item.brand ? esc(item.brand) : '<span class="pantry-muted">\u2014</span>'}</td>
+      <td>
+        <input class="pantry-inline-input" type="number" min="0.001" step="any"
+               value="${item.amount}" data-pid="${item.id}" data-field="amount"
+               aria-label="Amount for ${esc(item.name)}" />
+      </td>
+      <td>
+        <select class="inline-unit-sel pantry-inline-sel" data-pid="${item.id}" data-field="unit"
+                aria-label="Unit for ${esc(item.name)}">
+          <optgroup label="Volume">
+            ${["tsp","tbsp","fl oz","cup","pint","quart","gallon","ml","l"].map(u =>
+              `<option value="${u}"${u === item.unit ? " selected" : ""}>${u}</option>`).join("")}
+          </optgroup>
+          <optgroup label="Weight">
+            ${["g","kg","oz","lb"].map(u =>
+              `<option value="${u}"${u === item.unit ? " selected" : ""}>${u}</option>`).join("")}
+          </optgroup>
+          <optgroup label="Other">
+            <option value="count"${item.unit === "count" ? " selected" : ""}>count</option>
+          </optgroup>
+        </select>
+      </td>
+      <td class="pantry-notes-cell">
+        <input class="pantry-inline-input pantry-notes-input" type="text"
+               value="${esc(item.notes)}" placeholder="\u2014"
+               data-pid="${item.id}" data-field="notes"
+               aria-label="Notes for ${esc(item.name)}" />
+      </td>
+      <td class="pantry-muted" style="font-size:.78rem;white-space:nowrap">${updated}</td>
+      <td>
+        <button class="btn-icon" data-pdel="${item.id}" title="Remove from pantry">\u2715</button>
+      </td>
+    </tr>`;
+  }).join("");
+
+  // Inline edit: save on blur / Enter
+  tbody.querySelectorAll(".pantry-inline-input, .pantry-inline-sel").forEach(el => {
+    const save = () => _savePantryField(parseInt(el.dataset.pid), el.dataset.field, el.value);
+    el.addEventListener("change", save);
+    if (el.tagName === "INPUT") {
+      el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); el.blur(); } });
+    }
+  });
+
+  tbody.querySelectorAll("[data-pdel]").forEach(btn => {
+    btn.addEventListener("click", () => handleDeletePantryItem(parseInt(btn.dataset.pdel),
+      btn.closest("tr").querySelector("td").textContent));
+  });
+}
+
+async function _savePantryField(id, field, value) {
+  try {
+    const body = {};
+    if (field === "amount") {
+      const n = parseFloat(value);
+      if (isNaN(n) || n <= 0) { toast("Amount must be a positive number.", "error"); loadPantry(); return; }
+      body.amount = n;
+    } else {
+      body[field] = value;
+    }
+    const res  = await fetch(`/api/pantry/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!data.success) toast(data.error || "Update failed.", "error");
+  } catch {
+    toast("Update failed.", "error");
+  }
+}
+
+async function handleDeletePantryItem(id, name) {
+  if (!confirm(`Remove "${name}" from your pantry?`)) return;
+  try {
+    const res  = await fetch(`/api/pantry/${id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (data.success) {
+      toast(`Removed "${name}"`, "success");
+      loadPantry(document.getElementById("pantry-search").value);
+    } else {
+      toast(data.error || "Could not remove item.", "error");
+    }
+  } catch {
+    toast("Could not remove item.", "error");
+  }
+}
+
+// ── Pantry file import ────────────────────────────────────────────────────────
+
+function initPantryUpload() {
+  const area    = document.getElementById("pantry-upload-area");
+  const input   = document.getElementById("pantry-file-input");
+  const display = document.getElementById("pantry-file-name");
+
+  area.addEventListener("click", () => input.click());
+  area.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") input.click(); });
+  input.addEventListener("change", () => { if (input.files.length) _uploadPantryFile(input.files[0]); });
+  area.addEventListener("dragover", e => { e.preventDefault(); area.classList.add("drag-over"); });
+  area.addEventListener("dragleave", () => area.classList.remove("drag-over"));
+  area.addEventListener("drop", e => {
+    e.preventDefault();
+    area.classList.remove("drag-over");
+    const file = e.dataTransfer.files[0];
+    if (file) _uploadPantryFile(file);
+  });
+
+  async function _uploadPantryFile(file) {
+    if (file.size > 1024 * 1024) { toast("File too large (max 1 MB).", "error"); return; }
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res  = await fetch("/api/pantry/import", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!data.success) { toast(data.error, "error"); return; }
+
+      display.textContent = `Loaded: ${file.name}`;
+      display.classList.remove("hidden");
+      document.getElementById("pantry-import-area").classList.add("hidden");
+
+      let msg = `${data.added} item${data.added !== 1 ? "s" : ""} added`;
+      if (data.skipped) msg += `, ${data.skipped} skipped`;
+      toast(msg, "success");
+
+      loadPantry(document.getElementById("pantry-search").value);
+
+      if (data.conflicts && data.conflicts.length) {
+        _showImportConflicts(data.conflicts);
+      } else {
+        document.getElementById("pantry-conflicts").classList.add("hidden");
+      }
+    } catch {
+      toast("Import failed.", "error");
+    }
+  }
+}
+
+function _showImportConflicts(conflicts) {
+  _importConflicts = conflicts.map(c => ({ ...c, resolved: false, action: null }));
+  const panel = document.getElementById("pantry-conflicts");
+  const list  = document.getElementById("pantry-conflicts-list");
+
+  list.innerHTML = _importConflicts.map((c, i) => {
+    const matchOpts = (c.matches || (c.existing ? [c.existing] : []));
+    const sameUnit  = matchOpts.length === 1 && matchOpts[0].unit === c.incoming_unit;
+    return `<div class="pantry-conflict-row" id="pcr-${i}">
+      <span class="pantry-conflict-name">${esc(c.name)}</span>
+      <span class="pantry-muted"> — incoming: ${c.incoming_amount} ${c.incoming_unit}</span>
+      <div class="pantry-conflict-opts">
+        ${matchOpts.map((m, mi) => {
+          const label = m.unit === c.incoming_unit
+            ? `Merge with ${m.brand || "(no brand)"} ${m.amount} ${m.unit}`
+            : `Convert & Merge with ${m.brand || "(no brand)"} (${c.incoming_unit} → ${m.unit})`;
+          return `<button class="btn-secondary btn-sm pantry-cfbtn" data-ci="${i}" data-mi="${mi}"
+             data-mid="${m.id}" data-existingunit="${m.unit}"
+             style="margin:.2rem .2rem 0 0">${label}</button>`;
+        }).join("")}
+        <button class="btn-ghost btn-sm pantry-cfbtn-skip" data-ci="${i}"
+          style="margin:.2rem 0 0 0">Skip</button>
+      </div>
+    </div>`;
+  }).join("");
+
+  list.querySelectorAll(".pantry-cfbtn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const ci  = parseInt(btn.dataset.ci);
+      const mid = parseInt(btn.dataset.mid);
+      const c   = _importConflicts[ci];
+      const existingUnit = btn.dataset.existingunit;
+      await _mergeImportConflict(ci, mid, c.name, c.incoming_amount, c.incoming_unit, existingUnit);
+    });
+  });
+
+  list.querySelectorAll(".pantry-cfbtn-skip").forEach(btn => {
+    btn.addEventListener("click", () => _markConflictResolved(parseInt(btn.dataset.ci), "skip"));
+  });
+
+  panel.classList.remove("hidden");
+}
+
+async function _mergeImportConflict(ci, existingId, name, incomingAmount, incomingUnit, existingUnit) {
+  try {
+    let addAmount = incomingAmount;
+    if (incomingUnit !== existingUnit) {
+      addAmount = await _convertForMerge(name, incomingAmount, incomingUnit, existingUnit);
+      if (addAmount === null) return;
+    }
+    const listRes  = await fetch("/api/pantry");
+    const listData = await listRes.json();
+    const row = listData.items.find(i => i.id === existingId);
+    const newAmt = (row ? row.amount : 0) + addAmount;
+    const res = await fetch(`/api/pantry/${existingId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: newAmt }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      _markConflictResolved(ci, "merged");
+      loadPantry(document.getElementById("pantry-search").value);
+    } else {
+      toast(data.error || "Merge failed.", "error");
+    }
+  } catch {
+    toast("Merge failed.", "error");
+  }
+}
+
+function _markConflictResolved(ci, action) {
+  _importConflicts[ci].resolved = true;
+  _importConflicts[ci].action   = action;
+  const row = document.getElementById(`pcr-${ci}`);
+  if (row) {
+    row.classList.add("pantry-conflict-done");
+    row.querySelector(".pantry-conflict-opts").innerHTML =
+      `<span class="pantry-muted">${action === "merged" ? "✓ Merged" : "— Skipped"}</span>`;
+  }
+  if (_importConflicts.every(c => c.resolved)) {
+    document.getElementById("pantry-conflicts").classList.add("hidden");
+  }
+}
+
+async function _resolveAllConflicts(action) {
+  if (action === "skip") {
+    _importConflicts.forEach((_, i) => {
+      if (!_importConflicts[i].resolved) _markConflictResolved(i, "skip");
+    });
+    return;
+  }
+  // merge all, converting units where needed
+  for (let i = 0; i < _importConflicts.length; i++) {
+    const c = _importConflicts[i];
+    if (c.resolved) continue;
+    const matches = c.matches || (c.existing ? [c.existing] : []);
+    // prefer same-unit match, fall back to first match (will auto-convert)
+    const target = matches.find(m => m.unit === c.incoming_unit) || matches[0];
+    if (target) {
+      await _mergeImportConflict(i, target.id, c.name, c.incoming_amount, c.incoming_unit, target.unit);
+    }
+  }
+}
+
 // ─── BOOT ─────────────────────────────────────────────────────────────────────
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1159,6 +1764,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initDatabaseTab();
   initHistoryTab();
   initMyRecipesTab();
+  initPantryTab();
   loadIngredients();
 
   // Pre-load whichever tab is active via URL hash
@@ -1166,4 +1772,5 @@ document.addEventListener("DOMContentLoaded", () => {
   if (hash === "database")   loadDatabase();
   if (hash === "history")    loadHistory();
   if (hash === "my-recipes") loadRecipes();
+  if (hash === "pantry")     loadPantry();
 });
