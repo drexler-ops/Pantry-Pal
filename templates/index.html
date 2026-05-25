@@ -37,6 +37,7 @@
       <button class="tab-btn"        data-tab="database" role="tab" aria-selected="false">Database</button>
       <button class="tab-btn"        data-tab="history"    role="tab" aria-selected="false">History</button>
       <button class="tab-btn"        data-tab="my-recipes" role="tab" aria-selected="false">My Recipes</button>
+      <button class="tab-btn"        data-tab="pantry"     role="tab" aria-selected="false">My Pantry</button>
     </nav>
 
     <!-- ══════════════════════════════════════════════════════════
@@ -163,18 +164,22 @@
           <div class="form-group" style="flex:0 0 auto">
             <label for="recipe-to-unit">Convert all to</label>
             <select id="recipe-to-unit">
-              <optgroup label="── Weight ──">
-                <option value="g" selected>g (grams)</option>
-                <option value="kg">kg (kilograms)</option>
-                <option value="oz">oz (ounces)</option>
-                <option value="lb">lb (pounds)</option>
-              </optgroup>
               <optgroup label="── Volume ──">
-                <option value="ml">mL (milliliters)</option>
-                <option value="l">L (liters)</option>
-                <option value="cup">cups</option>
-                <option value="tbsp">tablespoons</option>
-                <option value="tsp">teaspoons</option>
+                <option value="tsp">tsp (teaspoon)</option>
+                <option value="tbsp">tbsp (tablespoon)</option>
+                <option value="fl oz">fl oz (fluid ounce)</option>
+                <option value="cup">cup</option>
+                <option value="pint">pint</option>
+                <option value="quart">quart</option>
+                <option value="gallon">gallon</option>
+                <option value="ml">mL (milliliter)</option>
+                <option value="l">L (liter)</option>
+              </optgroup>
+              <optgroup label="── Weight ──">
+                <option value="g" selected>g (gram)</option>
+                <option value="kg">kg (kilogram)</option>
+                <option value="oz">oz (ounce)</option>
+                <option value="lb">lb (pound)</option>
               </optgroup>
             </select>
           </div>
@@ -293,6 +298,131 @@
         <div id="recipes-list" aria-live="polite">
           <p class="empty-state">No saved recipes yet. Use the <strong>Save</strong> button on any History entry.</p>
         </div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════
+         TAB 6 — MY PANTRY
+         ══════════════════════════════════════════════════════ -->
+    <section id="tab-pantry" class="tab-content hidden" role="tabpanel">
+      <div class="card">
+
+        <!-- ── ADD FORM ─────────────────────────────────────── -->
+        <div class="section-header">
+          <div>
+            <h2>My Pantry</h2>
+            <p class="card-hint">Track what’s in your pantry. Amounts are combined when you merge duplicates.</p>
+          </div>
+          <button class="btn-secondary" id="pantry-add-btn">+ Add Item</button>
+          <button class="btn-secondary" id="pantry-import-btn">↑ Import File</button>
+        </div>
+
+        <div id="pantry-add-form" class="inner-card hidden">
+          <h3>Add Pantry Item</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="pantry-name">Ingredient</label>
+              <input id="pantry-name" type="text" placeholder="e.g., flour" list="ingredients-list" autocomplete="off" />
+            </div>
+            <div class="form-group">
+              <label for="pantry-brand">Brand <span class="label-hint">— optional</span></label>
+              <input id="pantry-brand" type="text" placeholder="e.g., King Arthur" autocomplete="off" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="pantry-amount">Amount</label>
+              <input id="pantry-amount" type="number" min="0.001" step="any" placeholder="e.g., 2" />
+            </div>
+            <div class="form-group">
+              <label for="pantry-unit">Unit</label>
+              <select id="pantry-unit">
+                <optgroup label="── Volume ──">
+                  <option value="tsp">tsp (teaspoon)</option>
+                  <option value="tbsp">tbsp (tablespoon)</option>
+                  <option value="fl oz">fl oz (fluid ounce)</option>
+                  <option value="cup" selected>cup</option>
+                  <option value="pint">pint</option>
+                  <option value="quart">quart</option>
+                  <option value="gallon">gallon</option>
+                  <option value="ml">mL (milliliter)</option>
+                  <option value="l">L (liter)</option>
+                </optgroup>
+                <optgroup label="── Weight ──">
+                  <option value="g">g (gram)</option>
+                  <option value="kg">kg (kilogram)</option>
+                  <option value="oz">oz (ounce)</option>
+                  <option value="lb">lb (pound)</option>
+                </optgroup>
+                <optgroup label="── Other ──">
+                  <option value="count">count</option>
+                </optgroup>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="pantry-notes">Notes <span class="label-hint">— optional</span></label>
+              <input id="pantry-notes" type="text" placeholder="e.g., opened, back shelf" />
+            </div>
+          </div>
+          <div class="form-row">
+            <button class="btn-primary btn-sm" id="pantry-save-btn">Save</button>
+            <button class="btn-ghost btn-sm" id="pantry-cancel-btn">Cancel</button>
+          </div>
+        </div>
+
+        <!-- ── CLARIFY PROMPT ──────────────────────────────── -->
+        <div id="pantry-clarify" class="inner-card hidden pantry-clarify-card">
+          <p id="pantry-clarify-msg" class="pantry-clarify-msg"></p>
+          <div id="pantry-clarify-options"></div>
+          <div class="form-row" style="margin-top:.75rem">
+            <button class="btn-primary btn-sm" id="pantry-clarify-new">Add as New Separate Entry</button>
+            <button class="btn-ghost btn-sm" id="pantry-clarify-cancel">Cancel</button>
+          </div>
+        </div>
+
+        <!-- ── IMPORT ──────────────────────────────────────── -->
+        <div id="pantry-import-area" class="hidden">
+          <div class="file-upload-area" id="pantry-upload-area" tabindex="0" role="button" aria-label="Upload pantry file">
+            <input type="file" id="pantry-file-input" accept=".txt,.text,.csv" aria-hidden="true" />
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <p>Click to browse or drag &amp; drop</p>
+            <span class="file-hint">.txt or .csv — one item per line, e.g. <em>2 cups flour</em></span>
+            <span id="pantry-file-name" class="file-chosen hidden"></span>
+          </div>
+        </div>
+
+        <!-- ── CONFLICT PANEL (shown after import with duplicates) ── -->
+        <div id="pantry-conflicts" class="inner-card hidden">
+          <p class="pantry-conflict-title">Duplicates found — review before importing:</p>
+          <div id="pantry-conflicts-list"></div>
+          <div class="form-row" style="margin-top:.75rem">
+            <button class="btn-primary btn-sm" id="pantry-merge-all-btn">Merge All</button>
+            <button class="btn-ghost btn-sm" id="pantry-skip-all-btn">Skip All</button>
+          </div>
+        </div>
+
+        <!-- ── SEARCH + LIST ───────────────────────────────── -->
+        <div class="form-group" style="margin-top:1rem">
+          <input id="pantry-search" type="search" placeholder="Search pantry…" />
+        </div>
+
+        <p id="pantry-empty" class="empty-state hidden">Your pantry is empty. Add items above or import a file.</p>
+
+        <table class="db-table" id="pantry-table">
+          <thead>
+            <tr>
+              <th>Ingredient</th>
+              <th>Brand</th>
+              <th>Amount</th>
+              <th>Unit</th>
+              <th>Notes</th>
+              <th>Updated</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+
       </div>
     </section>
 

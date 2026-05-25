@@ -48,6 +48,16 @@ def init_db():
             created_at TEXT    NOT NULL,
             data       TEXT    NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS pantry_items (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            name       TEXT    NOT NULL,
+            brand      TEXT    NOT NULL DEFAULT '',
+            amount     REAL    NOT NULL,
+            unit       TEXT    NOT NULL,
+            notes      TEXT    NOT NULL DEFAULT '',
+            added_at   TEXT    NOT NULL,
+            updated_at TEXT    NOT NULL
+        );
     """)
     # Migrate: add labels column for recipes saved before this feature was added
     try:
@@ -430,6 +440,248 @@ def api_recipes_delete(recipe_id):
     if deleted:
         return jsonify({"success": True})
     return jsonify({"success": False, "error": "Recipe not found"}), 404
+
+
+@app.route("/api/recipes/stocked-status", methods=["GET"])
+def api_recipes_stocked_status():
+    conn = get_db()
+    recipes = conn.execute("SELECT id, data FROM saved_recipes").fetchall()
+    pantry  = conn.execute("SELECT name, amount, unit FROM pantry_items").fetchall()
+    conn.close()
+
+    # Build pantry map: ingredient_name_lower -> list of {amount, unit}
+    pantry_map = {}
+    for p in pantry:
+        key = p["name"].strip().lower()
+        pantry_map.setdefault(key, []).append({"amount": p["amount"], "unit": p["unit"]})
+
+    stocked = {}
+    for recipe in recipes:
+        try:
+            data = json.loads(recipe["data"])
+        except Exception:
+            stocked[recipe["id"]] = False
+            continue
+
+        lines = data if isinstance(data, list) else data.get("results", [])
+        has_checkable = False
+        all_covered   = True
+
+        for line in lines:
+            if line.get("count_only") or not line.get("ingredient"):
+                continue
+            ing    = line["ingredient"].strip().lower()
+            needed = line.get("amount")
+            unit   = line.get("from_unit")
+            if not needed or not unit:
+                continue
+            has_checkable = True
+
+            entries = pantry_map.get(ing, [])
+            if not entries:
+                all_covered = False
+                break
+
+            # Sum up all pantry entries for this ingredient, converting to recipe unit
+            pantry_total = 0.0
+            for e in entries:
+                try:
+                    if e["unit"] == unit:
+                        pantry_total += e["amount"]
+                    else:
+                        pantry_total += convert_amount(ing, e["amount"], e["unit"], unit)
+                except Exception:
+                    pass  # incompatible unit — skip this entry
+
+            if pantry_total < needed:
+                all_covered = False
+                break
+
+        stocked[str(recipe["id"])] = all_covered and has_checkable
+
+    return jsonify({"success": True, "stocked": stocked})
+
+@app.route("/api/pantry", methods=["GET"])
+def api_pantry_get():
+    search = request.args.get("search", "").strip().lower()
+    conn = get_db()
+    if search:
+        rows = conn.execute(
+            "SELECT * FROM pantry_items WHERE lower(name) LIKE ? OR lower(brand) LIKE ? ORDER BY name, brand",
+            (f"%{search}%", f"%{search}%")
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM pantry_items ORDER BY name, brand").fetchall()
+    conn.close()
+    return jsonify({"success": True, "items": [dict(r) for r in rows]})
+
+
+@app.route("/api/pantry", methods=["POST"])
+def api_pantry_add():
+    data  = request.get_json(force=True)
+    name  = (data.get("name") or "").strip()
+    brand = (data.get("brand") or "").strip()
+    unit  = (data.get("unit") or "").strip()
+    notes = (data.get("notes") or "").strip()
+    try:
+        amount = float(data.get("amount", ""))
+        if amount <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Amount must be a positive number"}), 400
+    if not name:
+        return jsonify({"success": False, "error": "Ingredient name is required"}), 400
+    if not unit:
+        return jsonify({"success": False, "error": "Unit is required"}), 400
+
+    conn = get_db()
+    # Check for same-name + same-brand duplicate
+    exact = conn.execute(
+        "SELECT id, amount, unit FROM pantry_items WHERE lower(name)=? AND lower(brand)=?",
+        (name.lower(), brand.lower())
+    ).fetchone()
+    if exact:
+        conn.close()
+        return jsonify({"success": False, "duplicate": True,
+                        "existing": {"id": exact["id"], "amount": exact["amount"], "unit": exact["unit"]}}), 200
+
+    # If no brand supplied, check for any entries sharing the name
+    if not brand:
+        siblings = conn.execute(
+            "SELECT id, brand, amount, unit FROM pantry_items WHERE lower(name)=?",
+            (name.lower(),)
+        ).fetchall()
+        if siblings:
+            conn.close()
+            return jsonify({"success": False, "clarify": True,
+                            "matches": [{"id": r["id"], "brand": r["brand"],
+                                         "amount": r["amount"], "unit": r["unit"]} for r in siblings]}), 200
+
+    now = datetime.now().isoformat(timespec="seconds")
+    cur = conn.execute(
+        "INSERT INTO pantry_items (name, brand, amount, unit, notes, added_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (name, brand, amount, unit, notes, now, now)
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "id": cur.lastrowid})
+
+
+@app.route("/api/pantry/<int:item_id>", methods=["PUT"])
+def api_pantry_update(item_id):
+    data = request.get_json(force=True)
+    conn = get_db()
+    row  = conn.execute("SELECT * FROM pantry_items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "Item not found"}), 404
+    amount = data.get("amount")
+    unit   = data.get("unit",  row["unit"])
+    notes  = data.get("notes", row["notes"])
+    brand  = data.get("brand", row["brand"])
+    if amount is not None:
+        try:
+            amount = float(amount)
+            if amount <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            conn.close()
+            return jsonify({"success": False, "error": "Amount must be a positive number"}), 400
+    else:
+        amount = row["amount"]
+    conn.execute(
+        "UPDATE pantry_items SET amount=?, unit=?, notes=?, brand=?, updated_at=? WHERE id=?",
+        (amount, unit, notes, brand, datetime.now().isoformat(timespec="seconds"), item_id)
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True})
+
+
+@app.route("/api/pantry/<int:item_id>", methods=["DELETE"])
+def api_pantry_delete(item_id):
+    conn = get_db()
+    deleted = conn.execute("DELETE FROM pantry_items WHERE id=?", (item_id,)).rowcount
+    conn.commit()
+    conn.close()
+    if deleted:
+        return jsonify({"success": True})
+    return jsonify({"success": False, "error": "Item not found"}), 404
+
+
+@app.route("/api/pantry/import", methods=["POST"])
+def api_pantry_import():
+    from converter import parse_recipe_line
+    if "file" not in request.files:
+        return jsonify({"success": False, "error": "No file provided"}), 400
+    f = request.files["file"]
+    if f.content_length and f.content_length > 1024 * 1024:
+        return jsonify({"success": False, "error": "File too large (max 1 MB)"}), 400
+    try:
+        content = f.read(1024 * 1024 + 1).decode("utf-8", errors="replace")
+    except Exception:
+        return jsonify({"success": False, "error": "Could not read file"}), 400
+    if len(content) > 1024 * 1024:
+        return jsonify({"success": False, "error": "File too large (max 1 MB)"}), 400
+
+    conn = get_db()
+    now  = datetime.now().isoformat(timespec="seconds")
+    added, skipped = 0, 0
+    conflicts = []
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parsed = parse_recipe_line(line)
+        if parsed.get("count_only"):
+            name   = parsed.get("ingredient", line)
+            amount = parsed.get("amount", 1.0)
+            unit   = "count"
+        elif parsed.get("ingredient") and parsed.get("amount") and parsed.get("from_unit"):
+            name   = parsed["ingredient"]
+            amount = parsed["amount"]
+            unit   = parsed["from_unit"]
+        else:
+            skipped += 1
+            continue
+
+        name  = name.strip()
+        brand = ""
+
+        # Check for exact duplicate (name + blank brand)
+        exact = conn.execute(
+            "SELECT id, amount, unit FROM pantry_items WHERE lower(name)=? AND brand=''",
+            (name.lower(),)
+        ).fetchone()
+        if exact:
+            conflicts.append({"line": raw_line, "name": name, "incoming_amount": amount,
+                               "incoming_unit": unit,
+                               "existing": {"id": exact["id"], "amount": exact["amount"],
+                                            "unit": exact["unit"], "brand": ""}})
+            continue
+
+        # Check for same-name with any brand
+        siblings = conn.execute(
+            "SELECT id, brand, amount, unit FROM pantry_items WHERE lower(name)=?",
+            (name.lower(),)
+        ).fetchall()
+        if siblings:
+            conflicts.append({"line": raw_line, "name": name, "incoming_amount": amount,
+                               "incoming_unit": unit,
+                               "matches": [{"id": r["id"], "brand": r["brand"],
+                                            "amount": r["amount"], "unit": r["unit"]} for r in siblings]})
+            continue
+
+        conn.execute(
+            "INSERT INTO pantry_items (name, brand, amount, unit, notes, added_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            (name, brand, amount, unit, "", now, now)
+        )
+        added += 1
+
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "added": added, "skipped": skipped, "conflicts": conflicts})
 
 
 # ─── ENTRY POINT ──────────────────────────────────────────────────────────────
