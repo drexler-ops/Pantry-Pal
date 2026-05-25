@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pantry Pal</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+
+  <!-- ── TOAST CONTAINER ─────────────────────────────────────── -->
+  <div id="toast-container" aria-live="polite"></div>
+
+  <!-- ── HEADER ──────────────────────────────────────────────── -->
+  <header>
+    <div class="header-inner">
+      <div class="logo">
+        <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+          <path d="M4 11h16a1 1 0 0 1 1 1v.5c0 1.5 -2.517 5.573 -4 6.5v1a1 1 0 0 1 -1 1h-8a1 1 0 0 1 -1 -1v-1c-1.687 -1.054 -4 -5 -4 -6.5v-.5a1 1 0 0 1 1 -1"/>
+          <path d="M8 7c1.657 0 3 -.895 3 -2s-1.343 -2 -3 -2s-3 .895 -3 2s1.343 2 3 2"/>
+          <path d="M11 5h9"/>
+        </svg>
+        <span>Pantry Pal</span>
+      </div>
+      <p class="tagline">Not all cups are created equal.</p>
+    </div>
+  </header>
+
+  <!-- ── MAIN ────────────────────────────────────────────────── -->
+  <main>
+
+    <!-- Tab Navigation -->
+    <nav class="tab-nav" role="tablist">
+      <button class="tab-btn active" data-tab="convert"  role="tab" aria-selected="true">Convert</button>
+      <button class="tab-btn"        data-tab="recipe"   role="tab" aria-selected="false">Recipe</button>
+      <button class="tab-btn"        data-tab="database" role="tab" aria-selected="false">Database</button>
+      <button class="tab-btn"        data-tab="history"    role="tab" aria-selected="false">History</button>
+      <button class="tab-btn"        data-tab="my-recipes" role="tab" aria-selected="false">My Recipes</button>
+    </nav>
+
+    <!-- ══════════════════════════════════════════════════════════
+         TAB 1 — SINGLE INGREDIENT CONVERT
+         ══════════════════════════════════════════════════════════ -->
+    <section id="tab-convert" class="tab-content active" role="tabpanel">
+      <div class="card">
+        <h2>Single Ingredient Conversion</h2>
+        <p class="card-hint">
+          Select an ingredient, enter an amount, and choose units.
+          Cross-unit conversions (e.g. cups&nbsp;→&nbsp;grams) use ingredient-specific densities.
+        </p>
+
+        <form id="convert-form" novalidate>
+          <div class="form-group">
+            <label for="ingredient">Ingredient</label>
+            <input
+              id="ingredient"
+              type="text"
+              list="ingredient-list"
+              placeholder="e.g., all-purpose flour"
+              autocomplete="off"
+              required
+            />
+            <datalist id="ingredient-list"></datalist>
+          </div>
+
+          <div class="form-row three-col">
+            <div class="form-group">
+              <label for="amount">Amount</label>
+              <input id="amount" type="number" step="any" min="0" placeholder="e.g., 2" required />
+            </div>
+
+            <div class="form-group">
+              <label for="from-unit">From</label>
+              <select id="from-unit">
+                <optgroup label="── Volume ──">
+                  <option value="tsp">tsp (teaspoon)</option>
+                  <option value="tbsp">tbsp (tablespoon)</option>
+                  <option value="fl oz">fl oz (fluid ounce)</option>
+                  <option value="cup" selected>cup</option>
+                  <option value="pint">pint</option>
+                  <option value="quart">quart</option>
+                  <option value="gallon">gallon</option>
+                  <option value="ml">mL (milliliter)</option>
+                  <option value="l">L (liter)</option>
+                </optgroup>
+                <optgroup label="── Weight ──">
+                  <option value="g">g (gram)</option>
+                  <option value="kg">kg (kilogram)</option>
+                  <option value="oz">oz (ounce)</option>
+                  <option value="lb">lb (pound)</option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="to-unit">To</label>
+              <select id="to-unit">
+                <optgroup label="── Volume ──">
+                  <option value="tsp">tsp (teaspoon)</option>
+                  <option value="tbsp">tbsp (tablespoon)</option>
+                  <option value="fl oz">fl oz (fluid ounce)</option>
+                  <option value="cup">cup</option>
+                  <option value="pint">pint</option>
+                  <option value="quart">quart</option>
+                  <option value="gallon">gallon</option>
+                  <option value="ml">mL (milliliter)</option>
+                  <option value="l">L (liter)</option>
+                </optgroup>
+                <optgroup label="── Weight ──">
+                  <option value="g" selected>g (gram)</option>
+                  <option value="kg">kg (kilogram)</option>
+                  <option value="oz">oz (ounce)</option>
+                  <option value="lb">lb (pound)</option>
+                </optgroup>
+              </select>
+            </div>
+          </div>
+
+          <button type="submit" class="btn-primary">Convert</button>
+        </form>
+
+        <div id="convert-result" class="result-box hidden" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         TAB 2 — RECIPE CONVERSION
+         ══════════════════════════════════════════════════════════ -->
+    <section id="tab-recipe" class="tab-content hidden" role="tabpanel">
+      <div class="card">
+        <h2>Recipe Conversion</h2>
+        <p class="card-hint">
+          Paste a recipe or upload a <code>.txt</code> file.
+          Each line should start with an amount and unit, e.g.
+          <em>2 cups buttermilk</em> or <em>1/2 tsp baking soda</em>.
+        </p>
+
+        <div class="form-group">
+          <label for="recipe-text">Paste Recipe</label>
+          <textarea
+            id="recipe-text"
+            rows="9"
+            placeholder="2 cups all-purpose flour&#10;1/2 tsp baking soda&#10;1 cup buttermilk&#10;3 tbsp honey&#10;115g unsalted butter"
+          ></textarea>
+        </div>
+
+        <div class="or-divider"><span>— or upload a file —</span></div>
+
+        <!-- File upload drop zone -->
+        <div class="file-upload-area" id="file-upload-area" tabindex="0" role="button" aria-label="Upload recipe file">
+          <input type="file" id="file-input" accept=".txt,.text,.csv" aria-hidden="true" />
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M12 16V4m0 0-4 4m4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 20h16" stroke-linecap="round"/>
+          </svg>
+          <p>Click to browse or drag &amp; drop</p>
+          <span class="file-hint">.txt files, max 1 MB</span>
+          <span id="file-name-display" class="file-chosen hidden"></span>
+        </div>
+
+        <div class="form-row align-end" style="margin-top:1.25rem">
+          <div class="form-group" style="flex:0 0 auto">
+            <label for="recipe-to-unit">Convert all to</label>
+            <select id="recipe-to-unit">
+              <optgroup label="── Weight ──">
+                <option value="g" selected>g (grams)</option>
+                <option value="kg">kg (kilograms)</option>
+                <option value="oz">oz (ounces)</option>
+                <option value="lb">lb (pounds)</option>
+              </optgroup>
+              <optgroup label="── Volume ──">
+                <option value="ml">mL (milliliters)</option>
+                <option value="l">L (liters)</option>
+                <option value="cup">cups</option>
+                <option value="tbsp">tablespoons</option>
+                <option value="tsp">teaspoons</option>
+              </optgroup>
+            </select>
+          </div>
+          <button class="btn-primary" id="convert-recipe-btn">Convert Recipe</button>
+        </div>
+
+        <!-- Results -->
+        <div id="recipe-results" class="hidden" aria-live="polite">
+          <div class="results-header">
+            <h3 id="recipe-results-title">Results</h3>
+            <button class="btn-secondary btn-sm" id="copy-recipe-btn">Copy as Text</button>
+          </div>
+          <div class="table-scroll">
+            <table class="results-table" id="recipe-table">
+              <thead>
+                <tr>
+                  <th>Original Line</th>
+                  <th>Ingredient</th>
+                  <th>Original Amount</th>
+                  <th>Converted</th>
+                  <th>Note</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         TAB 3 — INGREDIENT DATABASE
+         ══════════════════════════════════════════════════════════ -->
+    <section id="tab-database" class="tab-content hidden" role="tabpanel">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Ingredient Database</h2>
+            <p class="card-hint" id="db-count"></p>
+          </div>
+          <button class="btn-secondary" id="add-ingredient-btn">+ Add Custom</button>
+        </div>
+
+        <!-- Add / edit form (hidden by default) -->
+        <div id="add-ingredient-form" class="inner-card hidden">
+          <h3>Add Custom Ingredient</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="new-ing-name">Ingredient Name</label>
+              <input id="new-ing-name" type="text" placeholder="e.g., oat bran" />
+            </div>
+            <div class="form-group">
+              <label for="new-ing-density">
+                Density (g/mL)
+                <span class="label-hint">— water = 1.0</span>
+              </label>
+              <input id="new-ing-density" type="number" step="0.001" min="0.001" max="20" placeholder="e.g., 0.45" />
+            </div>
+          </div>
+          <div class="form-row">
+            <button class="btn-primary btn-sm" id="save-ingredient-btn">Save</button>
+            <button class="btn-ghost btn-sm" id="cancel-ingredient-btn">Cancel</button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:1rem">
+          <input id="db-search" type="search" placeholder="Search ingredients…" />
+        </div>
+
+        <div class="table-scroll">
+          <table class="db-table" id="db-table">
+            <thead>
+              <tr>
+                <th>Ingredient</th>
+                <th>Density (g/mL)</th>
+                <th>Per Cup (g)</th>
+                <th>Per Tbsp (g)</th>
+                <th>Per Tsp (g)</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="db-no-results" class="empty-state hidden">No ingredients match your search.</p>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         TAB 4 — HISTORY
+         ══════════════════════════════════════════════════════════ -->
+    <section id="tab-history" class="tab-content hidden" role="tabpanel">
+      <div class="card">
+        <div class="section-header">
+          <h2>Conversion History</h2>
+          <button class="btn-danger btn-sm" id="clear-history-btn">Clear All</button>
+        </div>
+        <div id="history-list" aria-live="polite">
+          <p class="empty-state">No conversions yet.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════
+         TAB 5 — MY RECIPES
+         ══════════════════════════════════════════════════════ -->
+    <section id="tab-my-recipes" class="tab-content hidden" role="tabpanel">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>My Recipes</h2>
+            <p class="card-hint">Conversions you’ve saved from your history.</p>
+          </div>
+        </div>
+        <div id="recipes-filter" class="rc-filter-bar hidden" aria-label="Filter by label"></div>
+        <div id="recipes-list" aria-live="polite">
+          <p class="empty-state">No saved recipes yet. Use the <strong>Save</strong> button on any History entry.</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>
+    <p>Densities sourced from King Arthur Flour, USDA FoodData Central &amp; standard culinary references.</p>
+  </footer>
+
+  <script src="/static/app.js"></script>
+  <datalist id="all-labels-list"></datalist>
+</body>
+</html>
