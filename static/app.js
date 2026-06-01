@@ -12,6 +12,13 @@ let _pantrySearchTimer = null;
 let _pantryPending = null;        // holds form state while clarify/merge prompt is open
 let _importConflicts = [];        // unresolved conflicts from bulk import
 
+// ─── QUICK FILL state ─────────────────────────────────────────────────────────
+let _qfScanner      = null;   // Html5QrcodeScanner instance
+let _qfQueue        = [];     // [{barcode, name, brand, amount, unit, thumb, loading, notFound, done}]
+let _qfReceiptFile  = null;   // File object for receipt OCR
+let _qfActivePanel  = null;   // "scan"|"text"|"receipt"|null
+let _qfScanCooldown = {};     // {barcode: timestamp}
+
 // ─── UTILITIES ────────────────────────────────────────────────────────────────
 
 /**
@@ -1755,6 +1762,527 @@ async function _resolveAllConflicts(action) {
   }
 }
 
+// ─── QUICK FILL TAB ───────────────────────────────────────────────────────────
+
+function _qfUnitSelectHtml(selected) {
+  const groups = [
+    { label: "── Volume ──", opts: [["tsp","tsp"],["tbsp","tbsp"],["fl oz","fl oz"],["cup","cup"],["pint","pint"],["quart","quart"],["gallon","gallon"],["ml","mL"],["l","L"]] },
+    { label: "── Weight ──", opts: [["g","g"],["kg","kg"],["oz","oz"],["lb","lb"]] },
+    { label: "── Other ──",  opts: [["count","count"]] },
+  ];
+  return groups.map(g =>
+    `<optgroup label="${g.label}">${g.opts.map(([v, t]) =>
+      `<option value="${v}"${v === (selected || "count") ? " selected" : ""}>${t}</option>`
+    ).join("")}</optgroup>`
+  ).join("");
+}
+
+function initQuickFillTab() {
+  // Wire entry cards → show panel
+  document.querySelectorAll(".qf-entry-card").forEach(card => {
+    card.addEventListener("click", () => _qfShowPanel(card.dataset.panel));
+  });
+
+  // Stop scanner when navigating away from quickfill tab
+  document.querySelectorAll(".tab-btn").forEach(b => {
+    if (b.dataset.tab !== "quickfill") {
+      b.addEventListener("click", () => {
+        if (_qfScanner) {
+          _qfScanner.clear().catch(() => {});
+          _qfScanner = null;
+          const sb = document.getElementById("qf-start-btn");
+          if (sb) sb.textContent = "Start Scanning";
+        }
+      });
+    }
+  });
+
+  initQfScan();
+  initQfText();
+  initQfReceipt();
+}
+
+function _qfRestoreState() {
+  if (_qfActivePanel) {
+    _qfShowPanel(_qfActivePanel);
+  } else {
+    _qfShowEntryScreen();
+  }
+}
+
+function _qfShowEntryScreen() {
+  document.getElementById("qf-entry-screen").classList.remove("hidden");
+  ["scan", "text", "receipt"].forEach(p =>
+    document.getElementById(`qf-${p}-panel`).classList.add("hidden")
+  );
+  _qfActivePanel = null;
+}
+
+function _qfShowPanel(panelId) {
+  document.getElementById("qf-entry-screen").classList.add("hidden");
+  ["scan", "text", "receipt"].forEach(p =>
+    document.getElementById(`qf-${p}-panel`).classList.add("hidden")
+  );
+  document.getElementById(`qf-${panelId}-panel`).classList.remove("hidden");
+  _qfActivePanel = panelId;
+}
+
+function _qfIsInProgress() {
+  const ta = document.getElementById("qf-bulk-text");
+  return _qfQueue.length > 0
+      || (ta && ta.value.trim().length > 0)
+      || _qfReceiptFile !== null;
+}
+
+function _qfWireBackBtn(btnId) {
+  const btn = document.getElementById(btnId);
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    if (_qfIsInProgress()) {
+      if (!confirm("Discard current entries and go back?")) return;
+      // Clear all in-progress state
+      _qfQueue = [];
+      _qfScanCooldown = {};
+      _qfReceiptFile = null;
+      const ta = document.getElementById("qf-bulk-text");
+      if (ta) ta.value = "";
+      const tbody = document.getElementById("qf-queue-body");
+      if (tbody) tbody.innerHTML = "";
+      const badge = document.getElementById("qf-queue-count");
+      if (badge) badge.textContent = "0";
+      const tr = document.getElementById("qf-text-result");
+      if (tr) { tr.textContent = ""; tr.classList.add("hidden"); }
+      const fn = document.getElementById("qf-receipt-filename");
+      if (fn) { fn.textContent = ""; fn.classList.add("hidden"); }
+      const orw = document.getElementById("qf-ocr-progress-wrap");
+      if (orw) orw.classList.add("hidden");
+      const or2 = document.getElementById("qf-ocr-result");
+      if (or2) or2.classList.add("hidden");
+      if (_qfScanner) {
+        _qfScanner.clear().catch(() => {});
+        _qfScanner = null;
+        const sb = document.getElementById("qf-start-btn");
+        if (sb) sb.textContent = "Start Scanning";
+      }
+    }
+    _qfShowEntryScreen();
+  });
+}
+
+function _qfRenderQueueRow(idx) {
+  const item  = _qfQueue[idx];
+  const tbody = document.getElementById("qf-queue-body");
+  const existing = document.getElementById(`qf-row-${idx}`);
+  const html = `<tr id="qf-row-${idx}">
+    <td class="qf-thumb-cell">
+      ${item.thumb
+        ? `<img class="qf-thumb" src="${esc(item.thumb)}" alt="" />`
+        : `<div class="qf-thumb-placeholder"></div>`}
+    </td>
+    <td><input class="pantry-inline-input qf-name-input" value="${esc(item.name || "")}" placeholder="Name" /></td>
+    <td><input class="pantry-inline-input qf-brand-input" value="${esc(item.brand || "")}" placeholder="Brand (opt.)" style="min-width:8rem" /></td>
+    <td><input class="pantry-inline-input qf-amount-input" type="number" min="0.001" step="any"
+          value="${item.amount != null ? item.amount : ""}" placeholder="Qty" style="width:7ch" /></td>
+    <td><select class="pantry-inline-sel qf-unit-sel">${_qfUnitSelectHtml(item.unit)}</select></td>
+    <td class="qf-status-cell" id="qf-status-${idx}">
+      ${item.loading  ? `<span class="qf-muted">looking up…</span>`
+        : item.notFound ? `<span class="qf-muted">not found</span>` : ""}
+    </td>
+    <td><button class="btn-ghost btn-sm qf-remove-btn" data-idx="${idx}" title="Remove">\u2715</button></td>
+  </tr>`;
+  if (existing) {
+    existing.outerHTML = html;
+  } else {
+    tbody.insertAdjacentHTML("beforeend", html);
+  }
+  // Wire remove button (re-query since we replaced HTML)
+  document.querySelector(`#qf-row-${idx} .qf-remove-btn`).addEventListener("click", (e) => {
+    const i = parseInt(e.currentTarget.dataset.idx, 10);
+    _qfQueue.splice(i, 1);
+    document.getElementById(`qf-row-${i}`)?.remove();
+    // Re-index remaining rows
+    for (let j = i; j < _qfQueue.length; j++) {
+      const row    = document.getElementById(`qf-row-${j + 1}`);
+      const status = document.getElementById(`qf-status-${j + 1}`);
+      const rmBtn  = row?.querySelector(".qf-remove-btn");
+      if (row)    row.id    = `qf-row-${j}`;
+      if (status) status.id = `qf-status-${j}`;
+      if (rmBtn)  rmBtn.dataset.idx = j;
+    }
+    _qfUpdateBadge();
+  });
+}
+
+function _qfUpdateBadge() {
+  const badge = document.getElementById("qf-queue-count");
+  if (badge) badge.textContent = _qfQueue.length;
+}
+
+function initQfScan() {
+  _qfWireBackBtn("qf-scan-back");
+
+  const startBtn = document.getElementById("qf-start-btn");
+  if (!startBtn) return;
+
+  startBtn.addEventListener("click", () => {
+    if (_qfScanner) {
+      _qfScanner.clear().catch(() => {});
+      _qfScanner = null;
+      startBtn.textContent = "Start Scanning";
+      return;
+    }
+    if (typeof Html5QrcodeScanner === "undefined") {
+      toast("Barcode scanning requires an internet connection to load the scanning library.", "error");
+      return;
+    }
+    startBtn.textContent = "Stop Scanning";
+    _qfScanner = new Html5QrcodeScanner(
+      "qf-reader",
+      { fps: 10, qrbox: { width: 280, height: 180 }, aspectRatio: 1.5 },
+      /* verbose= */ false
+    );
+    _qfScanner.render(
+      async (barcode) => {
+        // Cooldown: ignore same barcode within 3 seconds
+        const now = Date.now();
+        if (_qfScanCooldown[barcode] && now - _qfScanCooldown[barcode] < 3000) return;
+        _qfScanCooldown[barcode] = now;
+        // Duplicate check
+        if (_qfQueue.some(q => q.barcode === barcode)) return;
+        // Append pending row
+        const idx = _qfQueue.length;
+        _qfQueue.push({ barcode, name: "", brand: "", amount: null, unit: "count",
+                        thumb: null, loading: true });
+        _qfRenderQueueRow(idx);
+        _qfUpdateBadge();
+        // Fetch product info from Open Food Facts via backend
+        try {
+          const res  = await fetch(`/api/lookup/barcode/${encodeURIComponent(barcode)}`);
+          const data = await res.json();
+          if (data.found) {
+            _qfQueue[idx] = { barcode,
+              name:   data.name  || "",
+              brand:  data.brand || "",
+              amount: data.amount,
+              unit:   data.unit  || "count",
+              thumb:  data.thumb || null,
+              loading: false,
+            };
+          } else {
+            _qfQueue[idx] = { barcode, name: "", brand: "", amount: null, unit: "count",
+                              thumb: null, loading: false, notFound: true };
+          }
+        } catch {
+          _qfQueue[idx] = { barcode, name: "", brand: "", amount: null, unit: "count",
+                            thumb: null, loading: false, notFound: true };
+        }
+        _qfRenderQueueRow(idx);
+      },
+      () => { /* silently ignore decode errors */ }
+    );
+  });
+
+  document.getElementById("qf-add-all-btn").addEventListener("click", _qfAddAll);
+}
+
+async function _addToPantryQueued(payload) {
+  try {
+    const res = await fetch("/api/pantry", {
+      method:  "POST",
+      headers: { "Content-Type": "application/json" },
+      body:    JSON.stringify(payload),
+    });
+    return await res.json();
+  } catch {
+    return { error: "Network error" };
+  }
+}
+
+async function _qfAddAll() {
+  if (_qfQueue.length === 0) { toast("No items in queue.", "error"); return; }
+  const btn = document.getElementById("qf-add-all-btn");
+  btn.disabled = true;
+
+  for (let idx = 0; idx < _qfQueue.length; idx++) {
+    const row = document.getElementById(`qf-row-${idx}`);
+    if (!row) continue;
+    const name   = row.querySelector(".qf-name-input")?.value.trim()   || "";
+    const brand  = row.querySelector(".qf-brand-input")?.value.trim()  || "";
+    const amtStr = row.querySelector(".qf-amount-input")?.value.trim() || "";
+    const unit   = row.querySelector(".qf-unit-sel")?.value             || "count";
+    const amount = parseFloat(amtStr) || 0;
+    const statusEl = document.getElementById(`qf-status-${idx}`);
+
+    if (!name) {
+      if (statusEl) statusEl.innerHTML = `<span class="qf-status-error">\u2717 Name required</span>`;
+      continue;
+    }
+    if (amount <= 0) {
+      if (statusEl) statusEl.innerHTML = `<span class="qf-status-error">\u2717 Amount required</span>`;
+      continue;
+    }
+
+    if (statusEl) statusEl.innerHTML = `<span class="qf-muted">adding\u2026</span>`;
+    const result = await _addToPantryQueued({ name, brand, amount, unit });
+
+    if (result.success) {
+      if (statusEl) statusEl.innerHTML = `<span class="qf-status-added">\u2713 Added</span>`;
+    } else if (result.duplicate) {
+      const ex = result.existing;
+      if (statusEl) {
+        const sameUnit = ex.unit === unit;
+        const label = sameUnit
+          ? `Merge \u2192 ${(ex.amount + amount).toFixed(3).replace(/\.?0+$/, "")} ${ex.unit}`
+          : `Convert & Merge (${unit} \u2192 ${ex.unit})`;
+        statusEl.innerHTML =
+          `<button class="qf-merge-btn btn-secondary btn-sm"
+             data-id="${ex.id}" data-eunit="${esc(ex.unit)}" data-eamt="${ex.amount}"
+             data-name="${esc(name)}" data-amt="${amount}" data-unit="${esc(unit)}">${esc(label)}</button>`;
+        statusEl.querySelector(".qf-merge-btn").addEventListener("click", async (e) => {
+          const b2 = e.currentTarget;
+          b2.disabled = true;
+          const existingId   = parseInt(b2.dataset.id, 10);
+          const existingAmt  = parseFloat(b2.dataset.eamt);
+          const existingUnit = b2.dataset.eunit;
+          const iname        = b2.dataset.name;
+          const iamt         = parseFloat(b2.dataset.amt);
+          const iunit        = b2.dataset.unit;
+          let addAmt = iamt;
+          if (iunit !== existingUnit) {
+            addAmt = await _convertForMerge(iname, iamt, iunit, existingUnit);
+            if (addAmt === null) { b2.disabled = false; return; }
+          }
+          try {
+            const r = await fetch(`/api/pantry/${existingId}`, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ amount: existingAmt + addAmt }),
+            });
+            const d = await r.json();
+            if (d.success) {
+              statusEl.innerHTML = `<span class="qf-status-added">\u2713 Merged</span>`;
+            } else {
+              statusEl.innerHTML = `<span class="qf-status-error">\u2717 Error</span>`;
+            }
+          } catch {
+            statusEl.innerHTML = `<span class="qf-status-error">\u2717 Error</span>`;
+          }
+        });
+      }
+    } else if (result.clarify) {
+      if (statusEl) {
+        let html = `<button class="qf-choose-btn btn-secondary btn-sm">Choose match \u25be</button>
+          <div class="qf-choose-opts hidden" style="margin-top:.35rem">`;
+        result.matches.forEach(m => {
+          html += `<button class="btn-ghost btn-sm qf-choose-opt" style="display:block;margin:.2rem 0;text-align:left"
+            data-id="${m.id}" data-eunit="${esc(m.unit)}" data-eamt="${m.amount}"
+            data-name="${esc(name)}" data-amt="${amount}" data-unit="${esc(unit)}"
+            >${esc(m.brand || "(no brand)")} \u2014 ${m.amount} ${esc(m.unit)}</button>`;
+        });
+        html += `<button class="btn-ghost btn-sm qf-choose-new" style="display:block;margin:.2rem 0;text-align:left"
+            data-name="${esc(name)}" data-brand="${esc(brand)}" data-amt="${amount}" data-unit="${esc(unit)}"
+            >+ Add as new item</button></div>`;
+        statusEl.innerHTML = html;
+
+        statusEl.querySelector(".qf-choose-btn").addEventListener("click", () =>
+          statusEl.querySelector(".qf-choose-opts").classList.toggle("hidden")
+        );
+
+        statusEl.querySelectorAll(".qf-choose-opt").forEach(opt => {
+          opt.addEventListener("click", async () => {
+            const existingId   = parseInt(opt.dataset.id, 10);
+            const existingAmt  = parseFloat(opt.dataset.eamt);
+            const existingUnit = opt.dataset.eunit;
+            const iname = opt.dataset.name;
+            const iamt  = parseFloat(opt.dataset.amt);
+            const iunit = opt.dataset.unit;
+            let addAmt = iamt;
+            if (iunit !== existingUnit) {
+              addAmt = await _convertForMerge(iname, iamt, iunit, existingUnit);
+              if (addAmt === null) return;
+            }
+            try {
+              const r = await fetch(`/api/pantry/${existingId}`, {
+                method: "PUT", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ amount: existingAmt + addAmt }),
+              });
+              const d = await r.json();
+              if (d.success) statusEl.innerHTML = `<span class="qf-status-added">\u2713 Merged</span>`;
+              else           statusEl.innerHTML = `<span class="qf-status-error">\u2717 Error</span>`;
+            } catch { statusEl.innerHTML = `<span class="qf-status-error">\u2717 Error</span>`; }
+          });
+        });
+
+        statusEl.querySelector(".qf-choose-new").addEventListener("click", async (e) => {
+          const b2 = e.currentTarget;
+          const r2 = await _addToPantryQueued({
+            name: b2.dataset.name, brand: b2.dataset.brand,
+            amount: parseFloat(b2.dataset.amt), unit: b2.dataset.unit,
+          });
+          if (r2.success) statusEl.innerHTML = `<span class="qf-status-added">\u2713 Added</span>`;
+          else            statusEl.innerHTML = `<span class="qf-status-error">\u2717 ${esc(r2.error || "Error")}</span>`;
+        });
+      }
+    } else {
+      if (statusEl)
+        statusEl.innerHTML = `<span class="qf-status-error">\u2717 ${esc(result.error || "Error")}</span>`;
+    }
+  }
+
+  btn.disabled = false;
+  loadPantry(document.getElementById("pantry-search")?.value || "");
+}
+
+function initQfText() {
+  _qfWireBackBtn("qf-text-back");
+
+  document.getElementById("qf-text-submit-btn").addEventListener("click", async () => {
+    const text = document.getElementById("qf-bulk-text").value.trim();
+    if (!text) { toast("Enter at least one item.", "error"); return; }
+
+    const resultEl = document.getElementById("qf-text-result");
+    resultEl.textContent = "Adding\u2026";
+    resultEl.classList.remove("hidden");
+
+    const formData = new FormData();
+    formData.append("file", new Blob([text], { type: "text/plain" }), "bulk.txt");
+
+    try {
+      const res  = await fetch("/api/pantry/import", { method: "POST", body: formData });
+      const data = await res.json();
+      if (data.success) {
+        let msg = `Added ${data.added}`;
+        if (data.skipped)        msg += `, skipped ${data.skipped}`;
+        if (data.conflicts?.length) msg += `, ${data.conflicts.length} conflict${data.conflicts.length > 1 ? "s" : ""} to resolve`;
+        resultEl.textContent = msg + ".";
+
+        if (data.conflicts?.length) {
+          _importConflicts = data.conflicts;
+          _showImportConflicts(data.conflicts);
+          // Navigate to My Pantry so user can resolve conflicts there
+          document.querySelector('[data-tab="pantry"]').click();
+        }
+        if (data.added > 0) {
+          toast(`Added ${data.added} item${data.added > 1 ? "s" : ""} to pantry.`, "success");
+          loadPantry(document.getElementById("pantry-search")?.value || "");
+          if (data.added > 0 && !data.conflicts?.length) {
+            document.getElementById("qf-bulk-text").value = "";
+          }
+        }
+      } else {
+        resultEl.textContent = data.error || "Could not import items.";
+      }
+    } catch {
+      resultEl.textContent = "Network error.";
+    }
+  });
+}
+
+function initQfReceipt() {
+  _qfWireBackBtn("qf-receipt-back");
+
+  const dropZone   = document.getElementById("qf-receipt-drop");
+  const fileInput  = document.getElementById("qf-receipt-file");
+  const fileNameEl = document.getElementById("qf-receipt-filename");
+
+  function setReceiptFile(file) {
+    if (!file) return;
+    _qfReceiptFile = file;
+    fileNameEl.textContent = file.name;
+    fileNameEl.classList.remove("hidden");
+    document.getElementById("qf-ocr-result").classList.add("hidden");
+    document.getElementById("qf-ocr-progress-wrap").classList.add("hidden");
+  }
+
+  dropZone.addEventListener("click",    () => fileInput.click());
+  dropZone.addEventListener("keydown",  e  => { if (e.key === "Enter" || e.key === " ") fileInput.click(); });
+  dropZone.addEventListener("dragover", e  => { e.preventDefault(); dropZone.classList.add("drag-over"); });
+  dropZone.addEventListener("dragleave",     () => dropZone.classList.remove("drag-over"));
+  dropZone.addEventListener("drop", e => {
+    e.preventDefault();
+    dropZone.classList.remove("drag-over");
+    const file = e.dataTransfer.files[0];
+    if (file) setReceiptFile(file);
+  });
+  fileInput.addEventListener("change", () => { if (fileInput.files[0]) setReceiptFile(fileInput.files[0]); });
+
+  document.getElementById("qf-parse-btn").addEventListener("click", async () => {
+    if (typeof Tesseract === "undefined") {
+      toast("Receipt OCR requires an internet connection to load the recognition library.", "error");
+      return;
+    }
+    if (!_qfReceiptFile) { toast("Please select a receipt image first.", "error"); return; }
+
+    const progressWrap = document.getElementById("qf-ocr-progress-wrap");
+    const ocrResult    = document.getElementById("qf-ocr-result");
+    progressWrap.classList.remove("hidden");
+    ocrResult.classList.add("hidden");
+    _updateOcrProgress({ progress: 0, status: "Starting\u2026" });
+
+    try {
+      const result = await Tesseract.recognize(_qfReceiptFile, "eng", {
+        logger: m => _updateOcrProgress(m),
+      });
+      const parsed = _parseReceiptText(result.data.text);
+      const lines  = parsed.split("\n").filter(l => l.trim()).length;
+      progressWrap.classList.add("hidden");
+      ocrResult.classList.remove("hidden");
+      document.getElementById("qf-ocr-result-msg").textContent =
+        `Parsed ${lines} line${lines !== 1 ? "s" : ""} from receipt.`;
+      document.getElementById("qf-review-btn").dataset.parsed = parsed;
+    } catch {
+      progressWrap.classList.add("hidden");
+      toast("OCR failed — try a clearer image.", "error");
+    }
+  });
+
+  document.getElementById("qf-review-btn").addEventListener("click", e => {
+    document.getElementById("qf-bulk-text").value = e.currentTarget.dataset.parsed || "";
+    _qfShowPanel("text");
+  });
+}
+
+function _updateOcrProgress(m) {
+  const bar    = document.getElementById("qf-ocr-bar");
+  const status = document.getElementById("qf-ocr-status");
+  if (!bar || !status) return;
+  bar.style.width = `${Math.round((m.progress || 0) * 100)}%`;
+  const map = {
+    "loading tesseract core":       "Loading OCR engine\u2026",
+    "initializing tesseract":       "Initialising\u2026",
+    "loading language traineddata": "Downloading language data \u2014 first use only\u2026",
+    "initializing api":             "Initialising\u2026",
+    "recognizing text":             "Recognising text\u2026",
+  };
+  status.textContent = map[m.status] || m.status || "Working\u2026";
+}
+
+function _parseReceiptText(rawText) {
+  const IGNORE    = /^\s*$|TOTAL|SUBTOTAL|TAX|CHANGE|BALANCE|SAVINGS|RECEIPT|THANK|PHONE|ADDRESS|STORE|CASHIER|REGISTER|TERMINAL/i;
+  const ONLY_NUMS = /^\$?[\d,. ]+$/;
+  const DATE_LINE = /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/;
+  const QTY_PFX   = /^(\d+\.?\d*)\s*(x|@|lb|lbs|oz|kg|g|cup|cups|tsp|tbsp|fl\s*oz|gallon|pint|quart|ml|l)?\s+/i;
+
+  const parsed = [];
+  for (const raw of rawText.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.length < 3)   continue;
+    if (IGNORE.test(line))           continue;
+    if (ONLY_NUMS.test(line))        continue;
+    if (DATE_LINE.test(line) && line.length < 20) continue;
+
+    const m = line.match(QTY_PFX);
+    if (m) {
+      const qty  = m[1];
+      const unit = (m[2] || "x").toLowerCase();
+      const name = line.slice(m[0].length).trim();
+      if (name) parsed.push(`${qty} ${unit} ${name}`);
+    } else {
+      parsed.push(line);
+    }
+  }
+  return parsed.join("\n");
+}
+
 // ─── BOOT ─────────────────────────────────────────────────────────────────────
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1765,6 +2293,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initHistoryTab();
   initMyRecipesTab();
   initPantryTab();
+  initQuickFillTab();
   loadIngredients();
 
   // Pre-load whichever tab is active via URL hash
@@ -1773,4 +2302,5 @@ document.addEventListener("DOMContentLoaded", () => {
   if (hash === "history")    loadHistory();
   if (hash === "my-recipes") loadRecipes();
   if (hash === "pantry")     loadPantry();
+  if (hash === "quickfill")  _qfRestoreState();
 });

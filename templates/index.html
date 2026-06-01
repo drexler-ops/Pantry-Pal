@@ -38,6 +38,7 @@
       <button class="tab-btn"        data-tab="history"    role="tab" aria-selected="false">History</button>
       <button class="tab-btn"        data-tab="my-recipes" role="tab" aria-selected="false">My Recipes</button>
       <button class="tab-btn"        data-tab="pantry"     role="tab" aria-selected="false">My Pantry</button>
+      <button class="tab-btn"        data-tab="quickfill"  role="tab" aria-selected="false">Quick Fill</button>
     </nav>
 
     <!-- ══════════════════════════════════════════════════════════
@@ -428,11 +429,142 @@
 
   </main>
 
+    <!-- ═══════════════════════════════════════════════════════
+         TAB 7 — QUICK FILL
+         ═══════════════════════════════════════════════════════ -->
+    <section id="tab-quickfill" class="tab-content hidden" role="tabpanel">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Quick Fill</h2>
+            <p class="card-hint">Rapidly populate My Pantry — choose a method to get started.</p>
+          </div>
+        </div>
+
+        <!-- ── ENTRY SCREEN ─────────────────────────────────────────────────── -->
+        <div id="qf-entry-screen">
+          <div class="qf-entry-screen">
+            <button class="qf-entry-card" data-panel="scan">
+              <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 5a2 2 0 0 1 2 -2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+                <path d="M21 17v2a2 2 0 0 1 -2 2h-2"/><path d="M7 21h-2a2 2 0 0 1 -2 -2v-2"/>
+                <path d="M8 7v10"/><path d="M12 7v10"/><path d="M17 7v10"/>
+              </svg>
+              <strong>Scan Barcodes</strong>
+              <span>Point your camera at any product barcode</span>
+            </button>
+
+            <button class="qf-entry-card" data-panel="text">
+              <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2"/>
+                <rect x="9" y="3" width="6" height="4" rx="2"/>
+                <path d="M9 12h6"/><path d="M9 16h6"/>
+              </svg>
+              <strong>Bulk Text Entry</strong>
+              <span>Type or paste a list of items, one per line</span>
+            </button>
+
+            <button class="qf-entry-card" data-panel="receipt">
+              <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 21v-16a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v16l-3 -2l-2 2l-2 -2l-2 2l-2 -2l-3 2"/>
+                <path d="M14 8h-2.5a1.5 1.5 0 0 0 0 3h1a1.5 1.5 0 0 1 0 3h-2.5m2 0v1.5m0 -9v1.5"/>
+              </svg>
+              <strong>Receipt Photo</strong>
+              <span>Photograph a grocery receipt to extract items</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- ── SCAN PANEL ────────────────────────────────────────────────────── -->
+        <div id="qf-scan-panel" class="hidden">
+          <button class="qf-back-btn" id="qf-scan-back">← Change method</button>
+
+          <div id="qf-reader"></div>
+          <div class="qf-scan-controls">
+            <button class="btn-primary" id="qf-start-btn">Start Scanning</button>
+          </div>
+
+          <div class="qf-queue-header">
+            <h3>Scan Queue <span class="badge" id="qf-queue-count">0</span></h3>
+            <button class="btn-secondary btn-sm" id="qf-add-all-btn">Add All to Pantry</button>
+          </div>
+          <div class="table-wrap">
+            <table class="db-table qf-queue-table">
+              <thead>
+                <tr>
+                  <th style="width:48px">Thumb</th>
+                  <th>Name</th>
+                  <th>Brand</th>
+                  <th>Amount</th>
+                  <th>Unit</th>
+                  <th>Status</th>
+                  <th style="width:36px"></th>
+                </tr>
+              </thead>
+              <tbody id="qf-queue-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ── TEXT PANEL ─────────────────────────────────────────────────────── -->
+        <div id="qf-text-panel" class="hidden">
+          <button class="qf-back-btn" id="qf-text-back">← Change method</button>
+
+          <p class="card-hint" style="margin-bottom:.75rem">
+            Enter one item per line. Amounts and units are parsed automatically, e.g.:<br />
+            <code>2 cups flour</code> &nbsp;•&nbsp; <code>500g chicken breast</code> &nbsp;•&nbsp; <code>milk</code>
+          </p>
+          <textarea id="qf-bulk-text" rows="10" placeholder="2 cups flour&#10;500 g chicken breast&#10;milk"
+            style="width:100%;font-family:monospace;font-size:.9rem;padding:.6rem;border:1.5px solid var(--clr-border);border-radius:var(--radius-sm);resize:vertical"></textarea>
+          <div style="margin-top:.75rem;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap">
+            <button class="btn-primary" id="qf-text-submit-btn">Add to Pantry</button>
+            <span id="qf-text-result" class="hidden" style="font-size:.88rem;color:var(--clr-muted)"></span>
+          </div>
+        </div>
+
+        <!-- ── RECEIPT PANEL ──────────────────────────────────────────────────── -->
+        <div id="qf-receipt-panel" class="hidden">
+          <button class="qf-back-btn" id="qf-receipt-back">← Change method</button>
+
+          <div id="qf-receipt-drop" class="qf-receipt-drop" role="button" tabindex="0" aria-label="Click or drag a receipt image here">
+            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 3v4a1 1 0 0 0 1 1h4"/>
+              <path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"/>
+              <path d="M12 11v6"/><path d="M9 14l3 -3l3 3"/>
+            </svg>
+            <p>Click or drag a receipt image here</p>
+            <p style="font-size:.8rem;color:var(--clr-muted)">JPG, PNG, WEBP &mdash; max 10 MB</p>
+          </div>
+          <input type="file" id="qf-receipt-file" accept="image/*" style="display:none" />
+          <p id="qf-receipt-filename" class="hidden" style="font-size:.85rem;color:var(--clr-muted);margin-top:.5rem"></p>
+
+          <div style="margin-top:.75rem">
+            <button class="btn-primary" id="qf-parse-btn">Parse Receipt</button>
+          </div>
+
+          <div id="qf-ocr-progress-wrap" class="hidden" style="margin-top:1rem">
+            <div class="qf-ocr-track"><div id="qf-ocr-bar" class="qf-ocr-fill" style="width:0%"></div></div>
+            <p id="qf-ocr-status" style="font-size:.8rem;color:var(--clr-muted);margin-top:.3rem"></p>
+          </div>
+
+          <div id="qf-ocr-result" class="qf-ocr-result hidden" style="margin-top:1rem">
+            <span id="qf-ocr-result-msg"></span>
+            <button class="btn-secondary btn-sm" id="qf-review-btn" style="margin-left:auto">Review &amp; Add →</button>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
   <footer>
     <p>Densities sourced from King Arthur Flour, USDA FoodData Central &amp; standard culinary references.</p>
   </footer>
 
   <script src="/static/app.js"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <script src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js" defer></script>
   <datalist id="all-labels-list"></datalist>
 </body>
 </html>

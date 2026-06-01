@@ -4,6 +4,7 @@ import sqlite3
 import json
 import os
 from datetime import datetime
+import requests
 
 from converter import convert_amount, parse_recipe_text
 from data.densities import INGREDIENT_DENSITIES
@@ -500,6 +501,58 @@ def api_recipes_stocked_status():
         stocked[str(recipe["id"])] = all_covered and has_checkable
 
     return jsonify({"success": True, "stocked": stocked})
+
+# ── Barcode Lookup ────────────────────────────────────────────────────────────
+@app.route("/api/lookup/barcode/<barcode>")
+def api_lookup_barcode(barcode):
+    _UNIT_MAP = {
+        "g": "g", "gram": "g", "grams": "g",
+        "kg": "kg", "kilogram": "kg", "kilograms": "kg",
+        "oz": "oz", "ounce": "oz", "ounces": "oz",
+        "lb": "lb", "lbs": "lb", "pound": "lb", "pounds": "lb",
+        "ml": "ml", "milliliter": "ml", "millilitre": "ml", "milliliters": "ml",
+        "l": "l", "liter": "l", "litre": "l", "liters": "l",
+        "fl oz": "fl oz", "fl. oz": "fl oz", "fluid ounce": "fl oz",
+        "fluid ounces": "fl oz",
+    }
+    try:
+        resp = requests.get(
+            f"https://world.openfoodfacts.org/api/v2/product/{barcode}.json",
+            timeout=5,
+            headers={"User-Agent": "PantryPal/1.0"},
+        )
+        if resp.status_code != 200:
+            return jsonify({"found": False})
+        data = resp.json()
+        if data.get("status") != 1 or "product" not in data:
+            return jsonify({"found": False})
+        p = data["product"]
+        # Name: prefer generic_name if short and present
+        generic      = (p.get("generic_name") or "").strip()
+        product_name = (p.get("product_name") or "").strip()
+        name = generic if (generic and len(generic) <= 30) else product_name
+        # Brand (first of comma-separated list)
+        brands_raw = (p.get("brands") or "").strip()
+        brand = brands_raw.split(",")[0].strip() if brands_raw else ""
+        # Amount + unit
+        qty      = p.get("product_quantity")
+        qty_unit = (p.get("product_quantity_unit") or "").strip().lower()
+        amount   = None
+        unit     = None
+        if qty is not None:
+            try:
+                amount = float(qty)
+            except (TypeError, ValueError):
+                amount = None
+        if qty_unit:
+            unit = _UNIT_MAP.get(qty_unit, "count")
+        # Thumbnail
+        thumb = (p.get("image_front_small_url") or p.get("image_front_thumb_url") or "").strip()
+        return jsonify({"found": True, "name": name, "brand": brand,
+                        "amount": amount, "unit": unit, "thumb": thumb})
+    except Exception:
+        return jsonify({"found": False})
+
 
 @app.route("/api/pantry", methods=["GET"])
 def api_pantry_get():

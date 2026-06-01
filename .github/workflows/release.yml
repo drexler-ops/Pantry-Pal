@@ -33,10 +33,14 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install flask>=2.3.0 pyinstaller
+        run: pip install flask>=2.3.0 requests>=2.31.0 pyinstaller
 
       - name: Build with PyInstaller
         run: pyinstaller pantry_pal.spec
+
+      - name: Ad-hoc sign (macOS)
+        if: matrix.os == 'macos-latest'
+        run: codesign --force --deep --sign - dist/pantry-pal
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -75,6 +79,10 @@ jobs:
           body: |
             ## Pantry Pal ${{ github.ref_name }}
 
+            ### What's new
+            - **Quick Fill tab** — rapidly populate My Pantry via barcode scanning (camera), bulk text entry, or receipt photo OCR
+            - **macOS Gatekeeper fix** — binary is now ad-hoc signed so it no longer appears "damaged" on Apple Silicon Macs
+
             ### Downloads
             | Platform | File |
             |---|---|
@@ -83,7 +91,10 @@ jobs:
 
             ### First run
             **Windows:** Double-click `pantry-pal-windows.exe`. Your browser will open automatically.
-            **macOS:** Right-click → Open (required to bypass Gatekeeper on first launch). Your browser will open automatically.
+
+            **macOS:** The binary is ad-hoc signed but not notarized, so Gatekeeper may still block it on first launch.
+            - *Recommended:* Right-click (or Control-click) `pantry-pal-mac` → **Open** → click **Open** in the dialog.
+            - *Alternative (Terminal):* `xattr -dr com.apple.quarantine /path/to/pantry-pal-mac && ./pantry-pal-mac`
 
             Your data is stored in `~/.pantry-pal/recipe_calc.db` and persists across updates.
           files: |
